@@ -1,0 +1,35 @@
+# TrafficAI
+
+TrafficAI is a FastAPI smart-city traffic monitoring prototype with a browser dashboard and real video-analysis route.
+
+## Run locally
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+# Starts the dashboard and upload API
+pip install -r requirements-server.txt
+uvicorn app.main:app --reload
+```
+
+Open `http://127.0.0.1:8000`, upload a video, optionally draw restricted zones, and run analysis.
+
+On Windows, run `start_traffical.bat` from File Explorer (not by opening it in an editor). It starts the current application at `http://127.0.0.1:8001`, avoiding conflicts with an old server on port 8000. Keep its command window open; it prints any backend failure details. The launcher intentionally does not use Uvicorn reload mode because an upload changes the project files and would interrupt the request.
+
+For actual YOLO/ByteTrack video analysis (rather than the safe Demo Mode), also install the optional AI stack:
+
+```powershell
+pip install -r requirements.txt
+```
+
+The analyzer uses a 320px YOLO inference size and processes every eighth source frame. This keeps 4K footage practical on a CPU while preserving real detector/tracker output and source-video timestamps. Evidence is a resized copy of the real annotated video frame.
+
+## Detection design
+
+- **Wrong-way:** compares ByteTrack trajectory displacement against the configured northbound traffic direction (adjust the sign in `app/analyzer.py` for each camera).
+- **Illegal parking:** tests a tracked centroid against user polygons and marks it stationary after the configured duration.
+- **Emergency priority:** uses observed density, recognized emergency vehicle presence, and observed waiting time to create a clearly labelled *simulated* signal-priority score.
+
+YOLOv8n COCO recognizes generic road vehicles but not ambulance, fire truck, or police as dedicated classes. Supply a custom Ultralytics model whose labels use `ambulance`, `fire truck`, `police`, etc. in the Custom emergency model field. If dependencies or weights cannot run, the dashboard enters **Demo Mode** and does not fabricate detections.
+
+Future live CCTV integrations can call the same analysis pipeline with an RTSP stream adapter; no traffic-control command is implemented.
