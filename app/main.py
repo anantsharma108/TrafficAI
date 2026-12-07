@@ -102,13 +102,21 @@ async def upload_and_analyze(
     waiting_reference: int = Form(30),
     priority_weights: str = Form("[0.25,0.55,0.20]"),
     priority_threshold: float = Form(0.65),
+    congestion_thresholds: str = Form("[6,12,20]"),
+    forecast_horizon: int = Form(3),
 ) -> dict[str, Any]:
+    # Direct unit-test callers omit new form values and receive FastAPI's Form
+    # marker object rather than its resolved default.
+    if not isinstance(congestion_thresholds, str):
+        congestion_thresholds = "[6,12,20]"
+    if not isinstance(forecast_horizon, int):
+        forecast_horizon = 3
     suffix = Path(video.filename or "").suffix.lower()
     if not video.filename or suffix not in ALLOWED_VIDEO_EXTENSIONS or not (video.content_type or "").startswith("video/"):
         raise HTTPException(400, "Upload a video file in MP4, AVI, MOV, MKV, or WebM format.")
     if stationary_threshold < 1 or stationary_threshold > 3600:
         raise HTTPException(400, "Stationary threshold must be between 1 and 3600 seconds.")
-    if not (1 <= min_displacement <= 5000 and 1 <= persistence_frames <= 120 and 1 <= density_reference <= 500 and 1 <= waiting_reference <= 3600 and -1 <= direction_cosine < 0 and 0 < priority_threshold <= 1):
+    if not (1 <= min_displacement <= 5000 and 1 <= persistence_frames <= 120 and 1 <= density_reference <= 500 and 1 <= waiting_reference <= 3600 and -1 <= direction_cosine < 0 and 0 < priority_threshold <= 1 and 1 <= forecast_horizon <= 60):
         raise HTTPException(400, "One or more detection settings are outside their supported range.")
     try:
         zones = validate_zones(json.loads(restricted_zones))
@@ -122,6 +130,12 @@ async def upload_and_analyze(
             raise ValueError
     except (ValueError, TypeError, json.JSONDecodeError):
         raise HTTPException(400, "Priority weights must contain three non-negative numbers.")
+    try:
+        thresholds = tuple(int(value) for value in json.loads(congestion_thresholds))
+        if len(thresholds) != 3 or any(value < 0 for value in thresholds) or tuple(sorted(thresholds)) != thresholds:
+            raise ValueError
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise HTTPException(400, "Congestion thresholds must contain three ascending non-negative vehicle counts.")
 
     try:
         job_id = uuid.uuid4().hex[:12]
@@ -151,6 +165,8 @@ async def upload_and_analyze(
             waiting_reference_seconds=waiting_reference,
             priority_weights=weights,
             priority_threshold=priority_threshold,
+            congestion_thresholds=thresholds,
+            forecast_horizon_samples=forecast_horizon,
         )
         JOBS[job_id] = {"status": "queued"}
         background_tasks.add_task(run_analysis, job_id, source, config)
