@@ -1,5 +1,13 @@
 # Changelog
 
+## Phase 3 - Finalization, Evaluation & Reporting
+
+- Added dashboard SVG analytics for observed vehicle counts, pixel-speed proxy, and recorded trajectories with explicit unavailable states.
+- Added completed-job JSON reports and CSV exports for incidents and congestion observations.
+- Added validation-first offline evaluation API with malformed-annotation errors, IoU matching, precision/recall, mAP50/mAP50-95, MOTA, ID switches, and held-out forecast MAE/RMSE support.
+- Added reporting and evaluation regression coverage for perfect, missing, incorrect, malformed, and ID-switch cases.
+- Documented final architecture, Windows workflow, report endpoints, annotation schema, metric interpretation, and limitations.
+
 ## Phase 2 - Core Traffic Analysis and Intelligence Enhancements
 
 - Retained Ultralytics ByteTrack as the sole live association tracker and documented its Kalman role.

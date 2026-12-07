@@ -8,12 +8,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .analyzer import AnalysisConfig, analyze_video
+from .evaluation import AnnotationValidationError, evaluate_detection_tracking, regression_metrics, validate_annotation_frames
+from .reporting import build_report, congestion_csv, incidents_csv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -198,6 +200,41 @@ def job_status(job_id: str) -> dict[str, Any]:
     if job is None:
         raise HTTPException(404, "Analysis job not found. Restarted servers discard in-memory jobs.")
     return job
+
+
+def completed_result(job_id: str) -> dict[str, Any]:
+    if not JOB_ID_PATTERN.fullmatch(job_id) or job_id not in JOBS or JOBS[job_id].get("status") != "complete":
+        raise HTTPException(404, "Completed analysis job not found.")
+    return JOBS[job_id]["result"]
+
+
+@app.get("/api/jobs/{job_id}/report.json")
+def report_json(job_id: str) -> dict[str, Any]:
+    return build_report(completed_result(job_id))
+
+
+@app.get("/api/jobs/{job_id}/incidents.csv")
+def report_incidents_csv(job_id: str) -> Response:
+    return Response(incidents_csv(completed_result(job_id)), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="traffical-{job_id}-incidents.csv"'})
+
+
+@app.get("/api/jobs/{job_id}/congestion.csv")
+def report_congestion_csv(job_id: str) -> Response:
+    return Response(congestion_csv(completed_result(job_id)), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="traffical-{job_id}-congestion.csv"'})
+
+
+@app.post("/api/evaluate")
+def evaluate(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Offline only: accepts annotations; does not load YOLO or access files."""
+    try:
+        ground_truth = validate_annotation_frames(payload.get("ground_truth"), require_identities=bool(payload.get("require_identities", False)))
+        predictions = validate_annotation_frames(payload.get("predictions"), require_identities=bool(payload.get("require_identities", False)))
+    except AnnotationValidationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    result = {"detection_tracking": evaluate_detection_tracking(ground_truth, predictions)}
+    if "forecast_actual" in payload or "forecast_predicted" in payload:
+        result["forecast"] = regression_metrics(payload.get("forecast_actual"), payload.get("forecast_predicted"))
+    return result
 
 
 @app.get("/evidence/{job_id}/{filename}")

@@ -59,6 +59,45 @@ Future live CCTV integrations can call the same analysis pipeline with an RTSP s
 - **Forecast:** a transparent least-squares linear trend forecasts configurable future sampled-frame counts (default 3) after at least three historical observations. It returns unavailable rather than inventing a prediction when history is insufficient. It is a baseline, not a production forecast or an accuracy claim.
 - **Evaluation:** `app/evaluation.py` provides held-out density forecast MAE/RMSE helpers and offline IoU-0.5 detection precision/recall, mAP50/mAP50-95, MOTA and ID-switch metrics when complete annotations are supplied. It returns unavailable rather than scores when they are absent or malformed. Required JSON frame format: `{ "frame_index": 1, "objects": [{"track_id": 7, "label": "car", "bbox_xyxy": [10,20,80,100]}] }`; predictions use the same format with optional `confidence`. Evaluation is independent of the dashboard/live pipeline. When evaluating forecasts, generate predictions from past observations only and compare them with held-out future observations.
 
+## Phase 3 finalization: dashboard, reports, and evaluation
+
+The dashboard renders lightweight SVG charts from the completed analysis only: observed vehicle count over video time, average speed proxy in pixels/second, and recorded screen-coordinate trajectories. Empty series render an unavailable state. These visualizations do not imply physical density or calibrated speed.
+
+Completed jobs expose reproducible, downloadable reports without exposing filesystem paths:
+
+- `GET /api/jobs/{job_id}/report.json` — complete report envelope with model/video metadata, incidents, congestion, forecast, trajectories, simulation output, evaluation status, and limitations.
+- `GET /api/jobs/{job_id}/incidents.csv` — incident rows including evidence filenames.
+- `GET /api/jobs/{job_id}/congestion.csv` — sampled vehicle-count, speed-proxy, and congestion rows.
+
+The JSON report button in the dashboard calls the first endpoint. CSV endpoints can be opened after a completed job or fetched by an integration. PDF export is deliberately not included: JSON/CSV preserve the actual data reliably without introducing a rendering dependency or a misleading fixed-layout artifact.
+
+### Offline evaluation API
+
+`POST /api/evaluate` accepts JSON only, validates every frame/object before scoring, and never loads YOLO weights or reads arbitrary files. Example payload:
+
+```json
+{
+  "ground_truth": [{"frame_index": 1, "objects": [{"track_id": 7, "label": "car", "bbox_xyxy": [10, 20, 80, 100]}]}],
+  "predictions": [{"frame_index": 1, "objects": [{"track_id": 14, "label": "car", "bbox_xyxy": [10, 20, 80, 100], "confidence": 0.93}]}],
+  "require_identities": true,
+  "forecast_actual": [8, 10],
+  "forecast_predicted": [7, 11]
+}
+```
+
+Bounding boxes use `[x1, y1, x2, y2]` with positive area. Detection matching uses IoU 0.5; mAP50 and mAP50-95 are class-averaged interpolated AP values. MOTA and ID switches are only meaningful when persistent integer `track_id` values exist in both data sets. Forecast MAE/RMSE must receive held-out future actual values, not observations used to fit the forecast.
+
+## Architecture and demonstration workflow
+
+- `app/main.py`: FastAPI validation, upload jobs, report downloads, and offline evaluation endpoint.
+- `app/analyzer.py`: YOLOv8/ByteTrack video loop and incident orchestration.
+- `app/detection_modules.py`: model-independent wrong-way, parking, and emergency rules.
+- `app/traffic_intelligence.py`: trajectories, Kalman reporting filter, congestion series, and forecast baseline.
+- `app/evaluation.py`: annotation validation and offline metrics.
+- `app/reporting.py`: JSON report and CSV serialization.
+
+For a demonstration, start the server, upload a readable video, configure camera-specific thresholds, run analysis, review the evidence/charts, and export the resulting report. To demonstrate accuracy, separately provide a held-out annotated video data set to `/api/evaluate`; this repository does not include one and therefore makes no measured accuracy claim.
+
 ## Current limitations
 
-The default COCO model does not label emergency vehicles; use a custom compatible model for those alerts. Detection quality, ByteTrack ID continuity, lane calibration, congestion boundaries and stationary thresholds remain camera-dependent and should be validated on representative footage. Pixel speed and count-based congestion cannot establish real-world speed or physical density without camera/road calibration. The baseline forecast needs representative historical data and held-out validation. Jobs are stored in memory and therefore do not survive a server restart.
+The default COCO model does not label emergency vehicles; use a custom compatible model for those alerts. Detection quality, ByteTrack ID continuity, lane calibration, congestion boundaries and stationary thresholds remain camera-dependent and should be validated on representative footage. Pixel speed and count-based congestion cannot establish real-world speed or physical density without camera/road calibration. The baseline forecast needs representative historical data and held-out validation. Metrics depend on complete, correctly aligned annotations. Jobs are stored in memory and therefore do not survive a server restart.

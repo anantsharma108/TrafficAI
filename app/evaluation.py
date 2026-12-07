@@ -5,6 +5,34 @@ import math
 from statistics import mean
 
 
+class AnnotationValidationError(ValueError):
+    pass
+
+
+def validate_annotation_frames(frames: object, *, require_identities: bool = False) -> list[dict]:
+    """Validate an annotation payload before metrics are calculated."""
+    if not isinstance(frames, list):
+        raise AnnotationValidationError("Annotations must be a list of frame records.")
+    validated: list[dict] = []
+    for frame in frames:
+        if not isinstance(frame, dict) or not isinstance(frame.get("frame_index"), int) or frame["frame_index"] < 0 or not isinstance(frame.get("objects"), list):
+            raise AnnotationValidationError("Each frame needs a non-negative integer frame_index and objects list.")
+        objects = []
+        for object_ in frame["objects"]:
+            if not isinstance(object_, dict) or not isinstance(object_.get("label"), str) or not object_["label"].strip():
+                raise AnnotationValidationError("Each object needs a non-empty string label.")
+            box = object_.get("bbox_xyxy")
+            if not isinstance(box, list) or len(box) != 4 or any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in box) or box[2] <= box[0] or box[3] <= box[1]:
+                raise AnnotationValidationError("bbox_xyxy must be four numeric values with x2>x1 and y2>y1.")
+            if require_identities and not isinstance(object_.get("track_id"), int):
+                raise AnnotationValidationError("Tracking evaluation requires integer track_id values.")
+            if "confidence" in object_ and (not isinstance(object_["confidence"], (int, float)) or not 0 <= object_["confidence"] <= 1):
+                raise AnnotationValidationError("confidence must be between 0 and 1.")
+            objects.append(dict(object_))
+        validated.append({"frame_index": frame["frame_index"], "objects": objects})
+    return validated
+
+
 def regression_metrics(actual: list[float] | None, predicted: list[float] | None) -> dict:
     if actual is None or predicted is None:
         return {"available": False, "reason": "Ground-truth observations were not supplied."}
@@ -53,10 +81,10 @@ def evaluate_detection_tracking(ground_truth: list[dict] | None, predictions: li
     if not ground_truth or predictions is None:
         return unavailable_detection_tracking_metrics()
     try:
-        targets, candidates = _objects(ground_truth), _objects(predictions)
+        targets, candidates = _objects(validate_annotation_frames(ground_truth)), _objects(validate_annotation_frames(predictions))
         if not targets or any("bbox_xyxy" not in item or "label" not in item for item in targets + candidates):
             raise ValueError
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, AnnotationValidationError):
         return {"available": False, "reason": "Annotations must contain frame_index, label and bbox_xyxy for each object.", "required_format": unavailable_detection_tracking_metrics()["required_format"]}
     labels = sorted({item["label"] for item in targets})
     ap50 = {label: _average_precision(targets, candidates, label, .5) for label in labels}
