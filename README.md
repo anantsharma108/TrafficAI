@@ -27,9 +27,10 @@ The analyzer uses a 320px YOLO inference size and processes every eighth source 
 
 ## Phase 1 safety and calibration
 
-- Uploads accept MP4, AVI, MOV, MKV, and WebM files up to 500 MB. The API validates the extension, media content type, normalized restricted-zone polygons, and numeric detector settings before queuing analysis. When OpenCV is installed, undecodable videos are rejected immediately.
+- Uploads accept MP4, AVI, MOV, MKV, and WebM files up to 500 MB. The API validates the extension, media content type, normalized restricted-zone polygons, numeric detector settings, and decodes an initial frame before queuing analysis. Uploads are rejected if OpenCV validation support is unavailable.
 - Restricted-zone coordinates are normalized (`0`–`1`) polygon points. Each zone needs 3–100 distinct points; up to 32 zones are supported.
 - Evidence is served only from the analysis result directory; path traversal requests are rejected.
+- CORS defaults to local dashboard origins only. Set `TRAFFICAI_ALLOWED_ORIGINS` to a comma-separated deployment allowlist; never use `*` for an authenticated deployment.
 - Wrong-way alerts compare a tracked trajectory against the camera's configured lane vector using cosine similarity. They require meaningful displacement and consecutive contrary observations, then emit one alert for a continuous track.
 - Parking and emergency-delay timers are derived from observation timestamps. A vehicle moving, leaving a zone, or disappearing beyond a short tracking grace period resets its active timer. Emergency priority uses the greatest currently observed waiting duration, not a fixed waiting-time constant.
 

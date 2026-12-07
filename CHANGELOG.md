@@ -7,3 +7,4 @@
 - Hardened wrong-way and restricted-parking rules with trajectory windows, noise thresholds, persistence, zones, gaps, and incident deduplication.
 - Validated video uploads, detector configuration, restricted polygons, corrupt videos, and evidence paths.
 - Added deterministic pytest coverage that does not require YOLO weights or a GPU.
+- Required independent wrong-way confirmation windows, expiry of unseen emergency waits, fail-closed video decoding validation, and a configurable CORS allowlist.

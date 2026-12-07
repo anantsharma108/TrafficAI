@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import uuid
 from pathlib import Path
@@ -21,8 +22,11 @@ RESULT_DIR = DATA_DIR / "results"
 for directory in (UPLOAD_DIR, RESULT_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
+DEFAULT_ALLOWED_ORIGINS = "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:8001,http://localhost:8001"
+ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv("TRAFFICAI_ALLOWED_ORIGINS", DEFAULT_ALLOWED_ORIGINS).split(",") if origin.strip()]
+
 app = FastAPI(title="TrafficAI", version="1.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST"], allow_headers=["Content-Type"], allow_credentials=False)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 JOBS: dict[str, dict[str, Any]] = {}
 logger = logging.getLogger("traffical")
@@ -62,11 +66,11 @@ def validate_zones(value: Any) -> list[list[list[float]]]:
 
 
 def _is_readable_video(path: Path) -> bool:
-    """Use OpenCV when installed; its absence is handled by demo mode later."""
+    """Decode one frame; reject uploads when no decoder is available."""
     try:
         import cv2
     except ImportError:
-        return True
+        return False
     capture = cv2.VideoCapture(str(path))
     readable = capture.isOpened() and capture.read()[0]
     capture.release()
@@ -133,7 +137,7 @@ async def upload_and_analyze(
                 destination.write(chunk)
         if not _is_readable_video(source):
             source.unlink(missing_ok=True)
-            raise HTTPException(400, "The uploaded video is corrupted or cannot be decoded.")
+            raise HTTPException(400, "The uploaded video is corrupted, cannot be decoded, or video validation support is unavailable.")
         config = AnalysisConfig(
             zones=zones,
             stationary_threshold_seconds=stationary_threshold,

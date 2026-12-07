@@ -95,6 +95,8 @@ def analyze_video(source: Path, config: AnalysisConfig) -> dict[str, Any]:
     # These are real model detections—not generated values—and timestamps are adjusted to source frames.
     for processed_index, result in enumerate(model.track(source=str(source), stream=True, persist=True, tracker="bytetrack.yaml", imgsz=config.inference_size, vid_stride=config.frame_stride, verbose=False), start=1):
         frame_index = (processed_index - 1) * config.frame_stride + 1
+        timestamp_seconds = frame_index / fps
+        emergency.advance_time(timestamp_seconds)
         frame = result.orig_img.copy()
         boxes = result.boxes
         vehicle_count = 0
@@ -111,7 +113,7 @@ def analyze_video(source: Path, config: AnalysisConfig) -> dict[str, Any]:
             vehicle_count += 1
             vehicle_ids.add(int(track_id))
             x1, y1, x2, y2 = map(int, xyxy)
-            observation = TrackObservation(int(track_id), label, ((x1 + x2) / 2, (y1 + y2) / 2), frame_index, frame_index / fps, is_emergency)
+            observation = TrackObservation(int(track_id), label, ((x1 + x2) / 2, (y1 + y2) / 2), frame_index, timestamp_seconds, is_emergency)
             detections.append((observation, (x1, y1, x2, y2)))
         emergency.record_density(vehicle_count)
 

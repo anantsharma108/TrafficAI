@@ -1,11 +1,12 @@
 import asyncio
+import sys
 from io import BytesIO
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 
 from app.detection_modules import EmergencyPriorityDetector, RestrictedParkingDetector, TrackObservation, WrongWayDetector
-from app.main import upload_and_analyze, validate_zones
+from app.main import ALLOWED_ORIGINS, _is_readable_video, upload_and_analyze, validate_zones
 
 
 def observation(frame: int, x: float, y: float, *, track_id: int = 9, emergency: bool = False) -> TrackObservation:
@@ -20,6 +21,12 @@ def test_wrong_way_requires_sustained_opposite_motion_and_deduplicates():
     detector = WrongWayDetector(expected_flow=(0, -1), min_displacement_px=10, persistence_frames=2, observation_window_frames=2)
     result = events(detector, [observation(frame, 50, 100 + frame * 6) for frame in range(9)])
     assert [item.rule for item in result] == ["Wrong-way driving"]
+
+
+def test_wrong_way_confirmations_use_non_overlapping_observation_windows():
+    detector = WrongWayDetector(expected_flow=(0, -1), min_displacement_px=10, persistence_frames=3, observation_window_frames=3)
+    assert not events(detector, [observation(frame, 50, 100 + frame * 6) for frame in range(8)])
+    assert len(events(detector, [observation(frame, 50, 100 + frame * 6) for frame in range(8, 11)])) == 1
 
 
 def test_wrong_way_ignores_permitted_stationary_and_noisy_motion():
@@ -76,6 +83,14 @@ def test_emergency_gap_does_not_fabricate_waiting_time():
     assert detector.priority()["waiting_seconds"] == 0.0
 
 
+def test_emergency_wait_expires_without_a_new_emergency_observation():
+    detector = EmergencyPriorityDetector(stationary_window_seconds=2, delay_alert_seconds=4, tracking_grace_seconds=3)
+    events(detector, [observation(frame, 40, 40, emergency=True) for frame in range(7)])
+    assert detector.priority()["waiting_seconds"] == 6.0
+    detector.advance_time(10)
+    assert detector.priority()["waiting_seconds"] == 0.0
+
+
 @pytest.mark.parametrize("value", ["{}", "[[[0, 0], [1, 1]]]", "[[[0, 0], [1.2, 0], [0, 1]]]", "[[[0, 0], [0, 0], [0, 0]]]"])
 def test_invalid_restricted_polygons_are_rejected(value):
     import json
@@ -94,6 +109,12 @@ def test_api_rejects_invalid_upload_type_and_configuration_before_queuing():
     with pytest.raises(HTTPException, match="MP4") as error:
         asyncio.run(upload_and_analyze(BackgroundTasks(), invalid_upload))
     assert error.value.status_code == 400
+
+
+def test_video_validation_fails_closed_without_opencv_and_cors_is_not_wildcard(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "cv2", None)
+    assert _is_readable_video(tmp_path / "unverified.mp4") is False
+    assert "*" not in ALLOWED_ORIGINS
 
     malformed_zone_upload = UploadFile(BytesIO(b"not reached"), filename="incident.mp4", headers={"content-type": "video/mp4"})
     with pytest.raises(HTTPException, match="Restricted zones") as error:

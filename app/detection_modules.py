@@ -53,6 +53,7 @@ class WrongWayDetector:
         self.observation_window_frames = max(1, observation_window_frames)
         self.history: dict[int, deque[TrackObservation]] = defaultdict(lambda: deque(maxlen=60))
         self.candidate_counts: dict[int, int] = defaultdict(int)
+        self.last_confirmation_frame: dict[int, int] = {}
         self.reported: set[int] = set()
 
     def update(self, observation: TrackObservation) -> RuleIncident | None:
@@ -65,12 +66,18 @@ class WrongWayDetector:
         distance = math.hypot(dx, dy)
         if distance < self.min_displacement_px:
             self.candidate_counts[observation.track_id] = 0
+            self.last_confirmation_frame.pop(observation.track_id, None)
             return None
         cosine = (dx * self.expected_flow[0] + dy * self.expected_flow[1]) / distance
         if cosine >= self.opposite_cosine_threshold:
             self.candidate_counts[observation.track_id] = 0
+            self.last_confirmation_frame.pop(observation.track_id, None)
+            return None
+        last_confirmation = self.last_confirmation_frame.get(observation.track_id)
+        if last_confirmation is not None and observation.frame_index - last_confirmation < self.observation_window_frames:
             return None
         self.candidate_counts[observation.track_id] += 1
+        self.last_confirmation_frame[observation.track_id] = observation.frame_index
         if self.candidate_counts[observation.track_id] < self.persistence_frames:
             return None
         self.reported.add(observation.track_id)
@@ -166,7 +173,16 @@ class EmergencyPriorityDetector:
         self.stuck_ids.discard(track_id)
         self.reported.discard(track_id)
 
+    def advance_time(self, timestamp_seconds: float) -> None:
+        """Expire active waits for emergency tracks that have stopped being observed."""
+        stale_ids = [track_id for track_id, last_seen in self.last_seen.items() if timestamp_seconds - last_seen > self.tracking_grace_seconds]
+        for track_id in stale_ids:
+            self._reset_waiting(track_id)
+            self.history.pop(track_id, None)
+            self.last_seen.pop(track_id, None)
+
     def update(self, observation: TrackObservation) -> RuleIncident | None:
+        self.advance_time(observation.timestamp_seconds)
         if not observation.is_emergency:
             return None
         self.emergency_ids.add(observation.track_id)
