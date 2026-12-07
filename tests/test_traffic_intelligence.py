@@ -25,6 +25,25 @@ def test_trajectory_gap_is_predicted_but_not_reported_as_detection():
     assert points[-1]["position"][0] >= 10
 
 
+def test_trajectory_prediction_stops_after_last_actual_observation_gap():
+    manager = TrajectoryManager(max_gap_seconds=2, track_expiry_seconds=10)
+    manager.update(1, "car", (0, 0), 0)
+    manager.update(1, "car", (10, 0), 1)
+    manager.advance(2, set())
+    manager.advance(3, set())
+    manager.advance(4, set())
+    points = manager.payload()[0]["trajectory"]
+    assert [point["timestamp_seconds"] for point in points] == [0, 1, 2, 3]
+    assert all(point["detected"] is False for point in points[2:])
+
+
+def test_stale_trajectory_is_expired_to_bound_track_retention():
+    manager = TrajectoryManager(max_gap_seconds=1, track_expiry_seconds=3)
+    manager.update(1, "car", (0, 0), 0)
+    manager.advance(3.1, set())
+    assert manager.tracks == {}
+
+
 def test_trajectory_velocity_is_available_after_observations():
     manager = TrajectoryManager()
     manager.update(3, "bus", (0, 0), 0)

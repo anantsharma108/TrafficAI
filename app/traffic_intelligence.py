@@ -82,6 +82,7 @@ class VehicleTrajectory:
     label: str
     filter: ConstantVelocityKalman
     last_timestamp: float
+    last_observed_timestamp: float
     points: deque[TrajectoryPoint] = field(default_factory=lambda: deque(maxlen=120))
     missed_samples: int = 0
 
@@ -91,6 +92,7 @@ class VehicleTrajectory:
             self.filter.predict(dt)
         self.filter.correct(*position)
         self.last_timestamp = timestamp
+        self.last_observed_timestamp = timestamp
         self.missed_samples = 0
         self.points.append(TrajectoryPoint(timestamp, position, True))
 
@@ -107,14 +109,20 @@ class VehicleTrajectory:
 class TrajectoryManager:
     """Retains bounded trajectories and explicitly labelled short-gap predictions."""
 
-    def __init__(self, *, max_gap_seconds: float = 2.0, process_noise: float = 4.0, measurement_noise: float = 16.0) -> None:
-        self.max_gap_seconds, self.process_noise, self.measurement_noise = max_gap_seconds, process_noise, measurement_noise
+    def __init__(self, *, max_gap_seconds: float = 2.0, track_expiry_seconds: float | None = None, process_noise: float = 4.0, measurement_noise: float = 16.0) -> None:
+        if max_gap_seconds <= 0:
+            raise ValueError("max_gap_seconds must be positive")
+        self.max_gap_seconds = max_gap_seconds
+        self.track_expiry_seconds = track_expiry_seconds if track_expiry_seconds is not None else max(15.0, max_gap_seconds * 5)
+        if self.track_expiry_seconds < self.max_gap_seconds:
+            raise ValueError("track_expiry_seconds cannot be shorter than max_gap_seconds")
+        self.process_noise, self.measurement_noise = process_noise, measurement_noise
         self.tracks: dict[int, VehicleTrajectory] = {}
 
     def update(self, track_id: int, label: str, position: tuple[float, float], timestamp: float) -> VehicleTrajectory:
         track = self.tracks.get(track_id)
         if track is None:
-            track = VehicleTrajectory(track_id, label, ConstantVelocityKalman(*position, process_noise=self.process_noise, measurement_noise=self.measurement_noise), timestamp)
+            track = VehicleTrajectory(track_id, label, ConstantVelocityKalman(*position, process_noise=self.process_noise, measurement_noise=self.measurement_noise), timestamp, timestamp)
             track.points.append(TrajectoryPoint(timestamp, position, True))
             self.tracks[track_id] = track
         else:
@@ -122,9 +130,15 @@ class TrajectoryManager:
         return track
 
     def advance(self, timestamp: float, observed_ids: set[int]) -> None:
+        expired_ids = []
         for track_id, track in self.tracks.items():
-            if track_id not in observed_ids and timestamp - track.last_timestamp <= self.max_gap_seconds:
+            age_since_observation = timestamp - track.last_observed_timestamp
+            if age_since_observation > self.track_expiry_seconds:
+                expired_ids.append(track_id)
+            elif track_id not in observed_ids and age_since_observation <= self.max_gap_seconds:
                 track.predict_gap(timestamp)
+        for track_id in expired_ids:
+            self.tracks.pop(track_id, None)
 
     def payload(self, limit: int = 25) -> list[dict]:
         items = []
