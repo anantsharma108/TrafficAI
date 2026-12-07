@@ -60,6 +60,7 @@ def annotate_evidence(frame: Any, bbox: tuple[int, int, int, int], observation: 
     cv2.putText(frame, "VIOLATION DETECTED", (22, 32), cv2.FONT_HERSHEY_SIMPLEX, .72, color, 2, cv2.LINE_AA)
     cv2.putText(frame, f"Rule: {finding.rule}", (22, 62), cv2.FONT_HERSHEY_SIMPLEX, .66, (255, 255, 255), 2, cv2.LINE_AA)
     cv2.putText(frame, f"Vehicle ID: #{observation.track_id} ({observation.label})   Time: {clock(finding.timestamp_seconds)}", (22, 91), cv2.FONT_HERSHEY_SIMPLEX, .54, (210, 225, 240), 1, cv2.LINE_AA)
+    cv2.putText(frame, f"Severity: {finding.severity.upper()}", (22, min(panel_height - 8, 114)), cv2.FONT_HERSHEY_SIMPLEX, .48, color, 1, cv2.LINE_AA)
     return frame
 
 
@@ -83,7 +84,7 @@ def analyze_video(source: Path, config: AnalysisConfig) -> dict[str, Any]:
     capture.release()
 
     wrong_way = WrongWayDetector(expected_flow=config.expected_flow, min_displacement_px=config.minimum_displacement_px, persistence_frames=config.persistence_frames, opposite_cosine_threshold=config.opposite_cosine_threshold)
-    parking = RestrictedParkingDetector(config.zones, config.stationary_threshold_seconds, size)
+    parking = RestrictedParkingDetector(config.zones, config.stationary_threshold_seconds, size, stationary_tolerance_px=config.stationary_tolerance_px)
     emergency = EmergencyPriorityDetector(density_reference=config.density_reference, waiting_reference_seconds=config.waiting_reference_seconds, weights=config.priority_weights, priority_threshold=config.priority_threshold)
     vehicle_ids: set[int] = set()
     incidents: list[dict[str, Any]] = []
@@ -128,7 +129,9 @@ def analyze_video(source: Path, config: AnalysisConfig) -> dict[str, Any]:
                 evidence_frame = annotate_evidence(frame.copy(), (x1, y1, x2, y2), observation, finding)
                 scale = min(1.0, 1280 / max(evidence_frame.shape[1], 1))
                 evidence_frame = cv2.resize(evidence_frame, None, fx=scale, fy=scale) if scale < 1 else evidence_frame
-                cv2.imwrite(str(config.output_dir / image_name), evidence_frame)
+                evidence_path = config.output_dir / image_name
+                if not cv2.imwrite(str(evidence_path), evidence_frame):
+                    raise RuntimeError(f"Could not write evidence image {image_name}.")
                 incidents.append(incident_payload(finding, image_name))
 
     metrics = {"total_vehicles": len(vehicle_ids), "wrong_way": sum(item["type"] == "Wrong-way driving" for item in incidents), "illegal_parking": sum(item["type"] == "Illegal parking" for item in incidents), "emergency_vehicles": len(emergency.emergency_ids), "stuck_emergencies": len(emergency.stuck_ids), "critical_alerts": sum(item["severity"] == "critical" for item in incidents)}
@@ -137,27 +140,4 @@ def analyze_video(source: Path, config: AnalysisConfig) -> dict[str, Any]:
 
 def incident_payload(finding: RuleIncident, evidence: str) -> dict[str, Any]:
     return {"type": finding.rule, "vehicle_id": finding.track_id, "timestamp": clock(finding.timestamp_seconds), "details": finding.details, "evidence": evidence, "severity": finding.severity}
-
-
-def annotate_evidence(image: Any, box: tuple[int, int, int, int], observation: TrackObservation, finding: RuleIncident) -> Any:
-    """Mark the exact vehicle and cause on a genuine video frame used as evidence."""
-    import cv2
-
-    x1, y1, x2, y2 = box
-    violation_color = (30, 60, 255) if finding.severity == "critical" else (0, 145, 255)
-    # The thick red/orange box distinguishes the rule-breaking vehicle from normal detections.
-    cv2.rectangle(image, (x1, y1), (x2, y2), violation_color, 5)
-
-    width = image.shape[1]
-    banner_height = 98
-    cv2.rectangle(image, (0, 0), (width, banner_height), (9, 18, 32), -1)
-    cv2.rectangle(image, (0, 0), (10, banner_height), violation_color, -1)
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    cv2.putText(image, f"VIOLATION: {finding.rule.upper()}", (25, 30), font, 0.72, violation_color, 2)
-    cv2.putText(image, f"VEHICLE #{finding.track_id} ({observation.label.upper()})  |  TIME {clock(finding.timestamp_seconds)}", (25, 60), font, 0.52, (245, 248, 252), 1)
-    cv2.putText(image, finding.details[:115], (25, 84), font, 0.46, (202, 215, 229), 1)
-
-    caption = f"{finding.rule} - vehicle #{finding.track_id}"
-    caption_y = min(image.shape[0] - 12, y2 + 26)
-    cv2.putText(image, caption, (max(8, x1), caption_y), font, 0.6, violation_color, 2)
-    return image
+# End of module.

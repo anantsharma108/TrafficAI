@@ -9,6 +9,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 # Starts the dashboard and upload API
 pip install -r requirements-server.txt
+pip install pytest
 uvicorn app.main:app --reload
 ```
 
@@ -24,6 +25,21 @@ pip install -r requirements.txt
 
 The analyzer uses a 320px YOLO inference size and processes every eighth source frame. This keeps 4K footage practical on a CPU while preserving real detector/tracker output and source-video timestamps. Evidence is a resized copy of the real annotated video frame.
 
+## Phase 1 safety and calibration
+
+- Uploads accept MP4, AVI, MOV, MKV, and WebM files up to 500 MB. The API validates the extension, media content type, normalized restricted-zone polygons, and numeric detector settings before queuing analysis. When OpenCV is installed, undecodable videos are rejected immediately.
+- Restricted-zone coordinates are normalized (`0`–`1`) polygon points. Each zone needs 3–100 distinct points; up to 32 zones are supported.
+- Evidence is served only from the analysis result directory; path traversal requests are rejected.
+- Wrong-way alerts compare a tracked trajectory against the camera's configured lane vector using cosine similarity. They require meaningful displacement and consecutive contrary observations, then emit one alert for a continuous track.
+- Parking and emergency-delay timers are derived from observation timestamps. A vehicle moving, leaving a zone, or disappearing beyond a short tracking grace period resets its active timer. Emergency priority uses the greatest currently observed waiting duration, not a fixed waiting-time constant.
+
+Run the deterministic rule/API validation tests without YOLO weights or a GPU:
+
+```powershell
+pytest -q
+python -m compileall app
+```
+
 ## Detection design
 
 - **Wrong-way:** compares ByteTrack trajectory displacement against the configured northbound traffic direction (adjust the sign in `app/analyzer.py` for each camera).
@@ -33,3 +49,7 @@ The analyzer uses a 320px YOLO inference size and processes every eighth source 
 YOLOv8n COCO recognizes generic road vehicles but not ambulance, fire truck, or police as dedicated classes. Supply a custom Ultralytics model whose labels use `ambulance`, `fire truck`, `police`, etc. in the Custom emergency model field. If dependencies or weights cannot run, the dashboard enters **Demo Mode** and does not fabricate detections.
 
 Future live CCTV integrations can call the same analysis pipeline with an RTSP stream adapter; no traffic-control command is implemented.
+
+## Current limitations
+
+The default COCO model does not label emergency vehicles; use a custom compatible model for those alerts. Detection quality, lane calibration, and stationary thresholds remain camera-dependent and should be validated on representative footage. Jobs are stored in memory and therefore do not survive a server restart.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,51 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], all
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 JOBS: dict[str, dict[str, Any]] = {}
 logger = logging.getLogger("traffical")
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024
+JOB_ID_PATTERN = re.compile(r"^[a-f0-9]{12}$")
+
+
+def validate_zones(value: Any) -> list[list[list[float]]]:
+    """Validate normalized polygon coordinates before detector construction."""
+    if not isinstance(value, list):
+        raise ValueError("Restricted zones must be a JSON array of polygons.")
+    if len(value) > 32:
+        raise ValueError("At most 32 restricted zones are supported.")
+    validated: list[list[list[float]]] = []
+    for zone in value:
+        if not isinstance(zone, list) or not 3 <= len(zone) <= 100:
+            raise ValueError("Each restricted zone must contain 3 to 100 points.")
+        polygon: list[list[float]] = []
+        for point in zone:
+            if not isinstance(point, (list, tuple)) or len(point) != 2:
+                raise ValueError("Each polygon point must contain exactly two coordinates.")
+            x, y = point
+            if isinstance(x, bool) or isinstance(y, bool):
+                raise ValueError("Polygon coordinates must be numeric.")
+            try:
+                x, y = float(x), float(y)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Polygon coordinates must be numeric.") from exc
+            if not (0 <= x <= 1 and 0 <= y <= 1):
+                raise ValueError("Polygon coordinates must be normalized between 0 and 1.")
+            polygon.append([x, y])
+        if len({tuple(point) for point in polygon}) < 3:
+            raise ValueError("A restricted zone needs three distinct points.")
+        validated.append(polygon)
+    return validated
+
+
+def _is_readable_video(path: Path) -> bool:
+    """Use OpenCV when installed; its absence is handled by demo mode later."""
+    try:
+        import cv2
+    except ImportError:
+        return True
+    capture = cv2.VideoCapture(str(path))
+    readable = capture.isOpened() and capture.read()[0]
+    capture.release()
+    return readable
 
 
 @app.get("/")
@@ -54,18 +99,19 @@ async def upload_and_analyze(
     priority_weights: str = Form("[0.25,0.55,0.20]"),
     priority_threshold: float = Form(0.65),
 ) -> dict[str, Any]:
-    if not video.filename or not (video.content_type or "").startswith("video/"):
-        raise HTTPException(400, "Upload a valid video file.")
+    suffix = Path(video.filename or "").suffix.lower()
+    if not video.filename or suffix not in ALLOWED_VIDEO_EXTENSIONS or not (video.content_type or "").startswith("video/"):
+        raise HTTPException(400, "Upload a video file in MP4, AVI, MOV, MKV, or WebM format.")
     if stationary_threshold < 1 or stationary_threshold > 3600:
         raise HTTPException(400, "Stationary threshold must be between 1 and 3600 seconds.")
-    if not (1 <= persistence_frames <= 120 and 1 <= density_reference <= 500 and 1 <= waiting_reference <= 3600 and -1 <= direction_cosine < 0 and 0 < priority_threshold <= 1):
+    if not (1 <= min_displacement <= 5000 and 1 <= persistence_frames <= 120 and 1 <= density_reference <= 500 and 1 <= waiting_reference <= 3600 and -1 <= direction_cosine < 0 and 0 < priority_threshold <= 1):
         raise HTTPException(400, "One or more detection settings are outside their supported range.")
     try:
-        zones = json.loads(restricted_zones)
-        if not isinstance(zones, list):
-            raise ValueError
-    except ValueError:
-        raise HTTPException(400, "Restricted zones must be a JSON array of polygons.")
+        zones = validate_zones(json.loads(restricted_zones))
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "Restricted zones must be valid JSON polygon data.") from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
     try:
         weights = tuple(float(value) for value in json.loads(priority_weights))
         if len(weights) != 3 or any(value < 0 for value in weights) or sum(weights) == 0:
@@ -75,10 +121,19 @@ async def upload_and_analyze(
 
     try:
         job_id = uuid.uuid4().hex[:12]
-        suffix = Path(video.filename).suffix.lower() or ".mp4"
         source = UPLOAD_DIR / f"{job_id}{suffix}"
         with source.open("wb") as destination:
-            shutil.copyfileobj(video.file, destination, length=1024 * 1024)
+            total_bytes = 0
+            while chunk := await video.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    destination.close()
+                    source.unlink(missing_ok=True)
+                    raise HTTPException(413, "Video exceeds the 500 MB upload limit.")
+                destination.write(chunk)
+        if not _is_readable_video(source):
+            source.unlink(missing_ok=True)
+            raise HTTPException(400, "The uploaded video is corrupted or cannot be decoded.")
         config = AnalysisConfig(
             zones=zones,
             stationary_threshold_seconds=stationary_threshold,
@@ -96,6 +151,8 @@ async def upload_and_analyze(
         JOBS[job_id] = {"status": "queued"}
         background_tasks.add_task(run_analysis, job_id, source, config)
         return {"job_id": job_id, "status": "queued"}
+    except HTTPException:
+        raise
     except OSError as exc:
         logger.exception("Unable to save uploaded video")
         raise HTTPException(500, f"Unable to save the uploaded video: {exc}") from exc
@@ -125,7 +182,11 @@ def job_status(job_id: str) -> dict[str, Any]:
 
 @app.get("/evidence/{job_id}/{filename}")
 def evidence(job_id: str, filename: str) -> FileResponse:
-    path = RESULT_DIR / job_id / filename
-    if not path.is_file() or path.parent != RESULT_DIR / job_id:
+    if not JOB_ID_PATTERN.fullmatch(job_id) or Path(filename).name != filename or Path(filename).suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        raise HTTPException(404, "Evidence image not found.")
+    result_root = RESULT_DIR.resolve()
+    job_directory = (RESULT_DIR / job_id).resolve()
+    path = (job_directory / filename).resolve()
+    if result_root not in job_directory.parents or path.parent != job_directory or not path.is_file():
         raise HTTPException(404, "Evidence image not found.")
     return FileResponse(path)
